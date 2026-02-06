@@ -1,0 +1,6 @@
+*.db
+*.exe
+dqcheck
+config.toml
+tests
+*.toml
