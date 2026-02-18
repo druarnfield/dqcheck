@@ -28,6 +28,9 @@ go build -o dqcheck .
 
 # Run as a daemon (scheduled mode)
 ./dqcheck -config config.toml -tests tests
+
+# View this README in the terminal
+./dqcheck readme
 ```
 
 ## Encrypted Secrets

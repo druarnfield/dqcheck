@@ -3,6 +3,7 @@ package store
 import (
 	"database/sql"
 	"fmt"
+	"time"
 
 	_ "modernc.org/sqlite"
 )
@@ -63,6 +64,14 @@ func (s *localStore) Save(r *Result) error {
 		r.RowCount, r.ErrorRows, r.Value, r.Expected, r.Operator, r.Message,
 	)
 	return err
+}
+
+func (s *localStore) DeleteBefore(t time.Time) (int64, error) {
+	res, err := s.db.Exec(`DELETE FROM check_results WHERE run_at < ?`, t)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
 }
 
 func (s *localStore) Close() error {

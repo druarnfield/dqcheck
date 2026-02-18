@@ -1,11 +1,12 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"database/sql"
+	_ "embed"
 	"flag"
 	"fmt"
-	"bufio"
 	"io"
 	"log/slog"
 	"os"
@@ -14,7 +15,10 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/glamour"
+	"github.com/charmbracelet/lipgloss"
 	_ "github.com/microsoft/go-mssqldb"
 	"github.com/robfig/cron/v3"
 	"golang.org/x/term"
@@ -28,6 +32,9 @@ import (
 	"github.com/dru/dqcheck/internal/wizard"
 )
 
+//go:embed README.md
+var readmeContent string
+
 const usage = `dqcheck - data quality check scheduler
 
 Usage:
@@ -35,6 +42,7 @@ Usage:
   dqcheck add [flags]      Add a new check via interactive wizard
   dqcheck run-once [flags] Run all checks once and exit
   dqcheck secrets <action> Manage encrypted secrets file
+  dqcheck readme           View the README in the terminal
 
 Secrets Actions:
   set <key>    Set a secret (reads value from stdin)
@@ -59,6 +67,11 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "secrets" {
 		os.Args = append(os.Args[:1], os.Args[2:]...)
 		cmdSecrets()
+		return
+	}
+
+	if len(os.Args) > 1 && os.Args[1] == "readme" {
+		cmdReadme()
 		return
 	}
 
@@ -206,6 +219,73 @@ func cmdSecrets() {
 		fmt.Fprintf(os.Stderr, "Unknown secrets action %q. Use set, get, or list.\n", action)
 		os.Exit(1)
 	}
+}
+
+// --- readme viewer ---
+
+var (
+	readmeHeaderStyle = lipgloss.NewStyle().Bold(true).Background(lipgloss.Color("62")).Foreground(lipgloss.Color("230")).Padding(0, 1)
+	readmeFooterStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("241"))
+)
+
+type readmeModel struct {
+	viewport viewport.Model
+	content  string
+	ready    bool
+}
+
+func cmdReadme() {
+	p := tea.NewProgram(readmeModel{content: readmeContent},
+		tea.WithAltScreen(), tea.WithMouseCellMotion())
+	if _, err := p.Run(); err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		os.Exit(1)
+	}
+}
+
+func (m readmeModel) Init() tea.Cmd { return nil }
+
+func (m readmeModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	switch msg := msg.(type) {
+	case tea.KeyMsg:
+		if msg.String() == "q" || msg.String() == "ctrl+c" {
+			return m, tea.Quit
+		}
+	case tea.WindowSizeMsg:
+		headerHeight := 1
+		footerHeight := 1
+
+		renderer, _ := glamour.NewTermRenderer(
+			glamour.WithAutoStyle(),
+			glamour.WithWordWrap(msg.Width),
+		)
+		rendered, _ := renderer.Render(m.content)
+
+		if !m.ready {
+			m.viewport = viewport.New(msg.Width, msg.Height-headerHeight-footerHeight)
+			m.viewport.YPosition = headerHeight
+			m.viewport.MouseWheelEnabled = true
+			m.viewport.MouseWheelDelta = 3
+			m.ready = true
+		} else {
+			m.viewport.Width = msg.Width
+			m.viewport.Height = msg.Height - headerHeight - footerHeight
+		}
+		m.viewport.SetContent(rendered)
+	}
+
+	var cmd tea.Cmd
+	m.viewport, cmd = m.viewport.Update(msg)
+	return m, cmd
+}
+
+func (m readmeModel) View() string {
+	if !m.ready {
+		return "\n  Loading..."
+	}
+	header := readmeHeaderStyle.Render(" dqcheck README ")
+	footer := readmeFooterStyle.Render(fmt.Sprintf(" %3.f%% · q to quit ", m.viewport.ScrollPercent()*100))
+	return header + "\n" + m.viewport.View() + "\n" + footer
 }
 
 func cmdRun(once bool) {

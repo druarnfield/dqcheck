@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"fmt"
 	"log/slog"
+	"time"
 )
 
 type sqlServerStore struct {
@@ -78,6 +79,15 @@ func (s *sqlServerStore) Save(r *Result) error {
 		nullString(r.Operator), nullString(r.Message),
 	)
 	return err
+}
+
+func (s *sqlServerStore) DeleteBefore(t time.Time) (int64, error) {
+	query := fmt.Sprintf(`DELETE FROM [%s].[check_results] WHERE run_at < @p1`, s.schema)
+	res, err := s.db.Exec(query, t)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
 }
 
 func (s *sqlServerStore) Close() error {
