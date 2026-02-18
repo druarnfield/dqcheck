@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/smtp"
-	"os"
 	"strings"
 
 	"github.com/dru/dqcheck/internal/config"
@@ -14,15 +13,17 @@ import (
 
 // Alerter sends notifications for check results.
 type Alerter struct {
-	cfg  *config.Config
-	mode string // "log", "email", "both"
+	cfg      *config.Config
+	mode     string // "log", "email", "both"
+	smtpPass string
 }
 
 // New creates an Alerter from the config.
-func New(cfg *config.Config) *Alerter {
+func New(cfg *config.Config, smtpPass string) *Alerter {
 	return &Alerter{
-		cfg:  cfg,
-		mode: cfg.Alerting.Mode,
+		cfg:      cfg,
+		mode:     cfg.Alerting.Mode,
+		smtpPass: smtpPass,
 	}
 }
 
@@ -237,8 +238,7 @@ func (a *Alerter) send(recipients []string, subject, htmlBody string) error {
 	// Determine auth
 	var auth smtp.Auth
 	if smtp_cfg.User != "" {
-		pass := os.Getenv("DQCHECK_SMTP_PASS")
-		auth = smtp.PlainAuth("", smtp_cfg.User, pass, smtp_cfg.Host)
+		auth = smtp.PlainAuth("", smtp_cfg.User, a.smtpPass, smtp_cfg.Host)
 	}
 
 	return smtp.SendMail(addr, auth, smtp_cfg.From, recipients, msg)
