@@ -100,7 +100,7 @@ func Load(configPath, testsDir string) (*Config, error) {
 		return nil, err
 	}
 
-	checks, err := loadChecks(testsDir, cfg.DefaultConnection)
+	checks, err := LoadChecks(testsDir, cfg.DefaultConnection)
 	if err != nil {
 		return nil, err
 	}
@@ -229,7 +229,9 @@ func ListTestFiles(testsDir string) ([]string, error) {
 	return files, nil
 }
 
-func loadChecks(dir string, defaultConn string) ([]Check, error) {
+// LoadChecks reads all .toml files in dir and returns the parsed checks.
+// Any check without a connection gets defaultConn assigned.
+func LoadChecks(dir string, defaultConn string) ([]Check, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return nil, fmt.Errorf("reading tests directory %s: %w", dir, err)

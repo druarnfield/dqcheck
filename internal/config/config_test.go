@@ -1,0 +1,131 @@
+package config
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestLoadChecks_ValidFiles(t *testing.T) {
+	dir := t.TempDir()
+
+	content := `
+[[check]]
+name = "test_check"
+description = "A test check"
+type = "rows"
+schedule = "0 * * * *"
+connection = "primary"
+severity = "high"
+query = "SELECT 1"
+`
+	if err := os.WriteFile(filepath.Join(dir, "checks.toml"), []byte(content), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	checks, err := LoadChecks(dir, "primary")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if len(checks) != 1 {
+		t.Fatalf("expected 1 check, got %d", len(checks))
+	}
+	if checks[0].Name != "test_check" {
+		t.Errorf("expected name 'test_check', got %q", checks[0].Name)
+	}
+	if checks[0].Timeout != 30 {
+		t.Errorf("expected default timeout 30, got %d", checks[0].Timeout)
+	}
+}
+
+func TestLoadChecks_DefaultConnection(t *testing.T) {
+	dir := t.TempDir()
+
+	content := `
+[[check]]
+name = "no_conn"
+description = "Uses default connection"
+type = "rows"
+schedule = "0 * * * *"
+severity = "medium"
+query = "SELECT 1"
+`
+	if err := os.WriteFile(filepath.Join(dir, "checks.toml"), []byte(content), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	checks, err := LoadChecks(dir, "mydefault")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if checks[0].Connection != "mydefault" {
+		t.Errorf("expected connection 'mydefault', got %q", checks[0].Connection)
+	}
+}
+
+func TestLoadChecks_InvalidTOML(t *testing.T) {
+	dir := t.TempDir()
+
+	if err := os.WriteFile(filepath.Join(dir, "bad.toml"), []byte("not valid [[[toml"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := LoadChecks(dir, "primary")
+	if err == nil {
+		t.Fatal("expected error for invalid TOML, got nil")
+	}
+}
+
+func TestLoadChecks_InvalidCheck(t *testing.T) {
+	dir := t.TempDir()
+
+	content := `
+[[check]]
+name = "missing_query"
+description = "No query field"
+type = "rows"
+schedule = "0 * * * *"
+severity = "medium"
+`
+	if err := os.WriteFile(filepath.Join(dir, "bad.toml"), []byte(content), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := LoadChecks(dir, "primary")
+	if err == nil {
+		t.Fatal("expected error for missing query, got nil")
+	}
+}
+
+func TestLoadChecks_EmptyDir(t *testing.T) {
+	dir := t.TempDir()
+
+	checks, err := LoadChecks(dir, "primary")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(checks) != 0 {
+		t.Fatalf("expected 0 checks, got %d", len(checks))
+	}
+}
+
+func TestLoadChecks_IgnoresNonToml(t *testing.T) {
+	dir := t.TempDir()
+
+	if err := os.WriteFile(filepath.Join(dir, "notes.txt"), []byte("not a check"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".hidden"), []byte("nope"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	checks, err := LoadChecks(dir, "primary")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(checks) != 0 {
+		t.Fatalf("expected 0 checks, got %d", len(checks))
+	}
+}
