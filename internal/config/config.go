@@ -25,7 +25,7 @@ type Config struct {
 type Connection struct {
 	Server   string `toml:"server"`
 	Database string `toml:"database"`
-	// User/pass resolved from env vars at runtime
+	// User/pass resolved from secrets file at runtime
 }
 
 type ResultsConfig struct {
@@ -48,7 +48,7 @@ type SMTPConfig struct {
 	Port int    `toml:"port"`
 	From string `toml:"from"`
 	User string `toml:"user"` // optional — omit for unauthenticated relay
-	// Password resolved from DQCHECK_SMTP_PASS env var
+	// Password resolved from secrets file at runtime
 }
 
 type PrometheusConfig struct {
@@ -347,16 +347,15 @@ func ParseRetention(s string) (time.Duration, error) {
 }
 
 // ConnString builds a go-mssqldb connection string for the named connection.
-// Uses Windows auth unless DQCHECK_{NAME}_USER and DQCHECK_{NAME}_PASS env vars are set.
-func (cfg *Config) ConnString(name string) (string, error) {
+// Uses Windows auth unless the secrets map contains user/pass for this connection.
+func (cfg *Config) ConnString(name string, sec map[string]string) (string, error) {
 	conn, ok := cfg.Connections[name]
 	if !ok {
 		return "", fmt.Errorf("unknown connection: %q", name)
 	}
 
-	envPrefix := "DQCHECK_" + strings.ToUpper(name)
-	user := os.Getenv(envPrefix + "_USER")
-	pass := os.Getenv(envPrefix + "_PASS")
+	user := sec["connections."+name+".user"]
+	pass := sec["connections."+name+".pass"]
 
 	if user != "" {
 		u := &url.URL{

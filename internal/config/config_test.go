@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -189,5 +190,48 @@ func TestLoadChecks_IgnoresNonToml(t *testing.T) {
 	}
 	if len(checks) != 0 {
 		t.Fatalf("expected 0 checks, got %d", len(checks))
+	}
+}
+
+func TestConnStringFromSecrets(t *testing.T) {
+	cfg := &Config{
+		Connections: map[string]Connection{
+			"primary": {Server: "localhost", Database: "testdb"},
+		},
+	}
+
+	sec := map[string]string{
+		"connections.primary.user": "sa",
+		"connections.primary.pass": "secret123",
+	}
+
+	connStr, err := cfg.ConnString("primary", sec)
+	if err != nil {
+		t.Fatalf("ConnString: %v", err)
+	}
+	if !strings.Contains(connStr, "sa") {
+		t.Errorf("expected connection string to contain user 'sa', got %s", connStr)
+	}
+	if !strings.Contains(connStr, "secret123") {
+		t.Errorf("expected connection string to contain password, got %s", connStr)
+	}
+}
+
+func TestConnStringWindowsAuth(t *testing.T) {
+	cfg := &Config{
+		Connections: map[string]Connection{
+			"primary": {Server: "localhost", Database: "testdb"},
+		},
+	}
+
+	// Empty secrets = Windows auth fallback
+	sec := map[string]string{}
+
+	connStr, err := cfg.ConnString("primary", sec)
+	if err != nil {
+		t.Fatalf("ConnString: %v", err)
+	}
+	if !strings.Contains(connStr, "trusted_connection=yes") {
+		t.Errorf("expected Windows auth, got %s", connStr)
 	}
 }
