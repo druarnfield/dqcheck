@@ -5,19 +5,23 @@ import (
 	"database/sql"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	_ "github.com/microsoft/go-mssqldb"
 	"github.com/robfig/cron/v3"
+	"golang.org/x/term"
 
 	"github.com/dru/dqcheck/internal/alert"
 	"github.com/dru/dqcheck/internal/config"
 	"github.com/dru/dqcheck/internal/runner"
+	"github.com/dru/dqcheck/internal/secrets"
 	"github.com/dru/dqcheck/internal/store"
 	"github.com/dru/dqcheck/internal/watcher"
 	"github.com/dru/dqcheck/internal/wizard"
@@ -29,10 +33,17 @@ Usage:
   dqcheck [flags]          Run the scheduler (default)
   dqcheck add [flags]      Add a new check via interactive wizard
   dqcheck run-once [flags] Run all checks once and exit
+  dqcheck secrets <action> Manage encrypted secrets file
+
+Secrets Actions:
+  set <key>    Set a secret (reads value from stdin)
+  get <key>    Print a secret value
+  list         List all secret keys
 
 Flags:
   -config string        path to config file (default "config.toml")
   -tests string         path to test definitions directory (default "tests")
+  -secrets string       path to encrypted secrets file (default "secrets.enc")
   -watch-poll           use polling instead of fsnotify for file watching
   -poll-interval dur    polling interval for file watching (default 30s, only with -watch-poll)
 `
@@ -41,6 +52,12 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "add" {
 		os.Args = append(os.Args[:1], os.Args[2:]...)
 		cmdAdd()
+		return
+	}
+
+	if len(os.Args) > 1 && os.Args[1] == "secrets" {
+		os.Args = append(os.Args[:1], os.Args[2:]...)
+		cmdSecrets()
 		return
 	}
 
@@ -85,6 +102,97 @@ func cmdAdd() {
 	}
 
 	if model, ok := result.(wizard.Model); ok && !model.Completed() {
+		os.Exit(1)
+	}
+}
+
+func cmdSecrets() {
+	secretsPath := flag.String("secrets", "secrets.enc", "path to encrypted secrets file")
+	flag.Parse()
+
+	args := flag.Args()
+	if len(args) == 0 {
+		fmt.Fprintln(os.Stderr, "Usage: dqcheck secrets <set|get|list> [key]")
+		os.Exit(1)
+	}
+
+	masterKey := os.Getenv("DQCHECK_MASTER_KEY")
+	if masterKey == "" {
+		fmt.Fprintln(os.Stderr, "Error: DQCHECK_MASTER_KEY environment variable not set")
+		os.Exit(1)
+	}
+
+	action := args[0]
+	switch action {
+	case "set":
+		if len(args) < 2 {
+			fmt.Fprintln(os.Stderr, "Usage: dqcheck secrets set <key>")
+			os.Exit(1)
+		}
+		key := args[1]
+
+		// Read value from stdin
+		if term.IsTerminal(int(os.Stdin.Fd())) {
+			fmt.Fprint(os.Stderr, "Enter value: ")
+		}
+		value, err := io.ReadAll(os.Stdin)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Error reading value: %v\n", err)
+			os.Exit(1)
+		}
+		val := strings.TrimRight(string(value), "\n\r")
+
+		// Load existing secrets (or start empty)
+		sec, err := secrets.Load(*secretsPath, masterKey)
+		if err != nil {
+			if os.IsNotExist(err) || strings.Contains(err.Error(), "reading secrets file") {
+				sec = make(map[string]string)
+			} else {
+				fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+				os.Exit(1)
+			}
+		}
+
+		sec[key] = val
+		if err := secrets.Save(*secretsPath, masterKey, sec); err != nil {
+			fmt.Fprintf(os.Stderr, "Error saving secrets: %v\n", err)
+			os.Exit(1)
+		}
+		fmt.Fprintf(os.Stderr, "Secret %q saved\n", key)
+
+	case "get":
+		if len(args) < 2 {
+			fmt.Fprintln(os.Stderr, "Usage: dqcheck secrets get <key>")
+			os.Exit(1)
+		}
+		key := args[1]
+
+		sec, err := secrets.Load(*secretsPath, masterKey)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+			os.Exit(1)
+		}
+
+		val, ok := sec[key]
+		if !ok {
+			fmt.Fprintf(os.Stderr, "Error: key %q not found\n", key)
+			os.Exit(1)
+		}
+		fmt.Println(val)
+
+	case "list":
+		sec, err := secrets.Load(*secretsPath, masterKey)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+			os.Exit(1)
+		}
+
+		for k := range sec {
+			fmt.Println(k)
+		}
+
+	default:
+		fmt.Fprintf(os.Stderr, "Unknown secrets action %q. Use set, get, or list.\n", action)
 		os.Exit(1)
 	}
 }

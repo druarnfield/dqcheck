@@ -11,6 +11,7 @@ A lightweight data quality check scheduler for SQL Server databases. Define chec
 - **Prometheus metrics** - Expose check results as Prometheus metrics for dashboards and alerting
 - **Interactive wizard** - Add new checks without editing config files manually
 - **Hot reload** - Automatically picks up check changes without restarting
+- **Encrypted secrets** - AES-256-GCM encrypted secrets store with CLI management
 - **Graceful shutdown** - Handles SIGINT/SIGTERM cleanly
 
 ## Quick Start
@@ -28,6 +29,32 @@ go build -o dqcheck .
 # Run as a daemon (scheduled mode)
 ./dqcheck -config config.toml -tests tests
 ```
+
+## Secrets Management
+
+dqcheck includes an encrypted secrets store (AES-256-GCM with Argon2 key derivation) for managing sensitive values like database passwords.
+
+```bash
+# Set the master key (required for all secrets operations)
+export DQCHECK_MASTER_KEY="your-master-key"
+
+# Store a secret (interactive prompt)
+./dqcheck secrets set db_password
+
+# Store a secret via pipe
+echo "s3cret" | ./dqcheck secrets set db_password
+
+# Retrieve a secret
+./dqcheck secrets get db_password
+
+# List all secret keys
+./dqcheck secrets list
+
+# Use a custom secrets file path
+./dqcheck secrets -secrets /path/to/secrets.enc set db_password
+```
+
+The secrets file (`secrets.enc` by default) is encrypted at rest. If the file does not exist, it is created on the first `set` operation.
 
 ## Hot Reload
 
@@ -199,6 +226,7 @@ WHERE transaction_date >= DATEADD(MONTH, -1, GETDATE())
 |------|---------|-------------|
 | `-config` | `config.toml` | Path to config file |
 | `-tests` | `tests` | Path to test definitions directory |
+| `-secrets` | `secrets.enc` | Path to encrypted secrets file |
 | `-watch-poll` | `false` | Use polling instead of fsnotify for file watching |
 | `-poll-interval` | `30s` | Polling interval (only with `-watch-poll`) |
 
@@ -209,6 +237,7 @@ WHERE transaction_date >= DATEADD(MONTH, -1, GETDATE())
 | `DQCHECK_{CONN}_USER` | Database username for connection (uppercase connection name) |
 | `DQCHECK_{CONN}_PASS` | Database password for connection (uppercase connection name) |
 | `DQCHECK_SMTP_PASS` | SMTP password for authenticated email relay |
+| `DQCHECK_MASTER_KEY` | Master key for encrypting/decrypting the secrets store |
 
 ## Docker
 
@@ -237,6 +266,7 @@ dqcheck/
       diff.go                # Check diffing for reload logging
     runner/runner.go         # Check execution engine
     alert/alert.go           # Email alerting with HTML formatting
+    secrets/secrets.go       # AES-256-GCM encrypted secrets store
     watcher/watcher.go       # File watcher (fsnotify + polling)
     wizard/wizard.go         # Interactive TUI for adding checks
     store/
