@@ -7,7 +7,8 @@ A lightweight data quality check scheduler for SQL Server databases. Define chec
 - **Scheduled checks** - Run data quality validations on cron schedules
 - **Two check types** - Row checks (find bad data) and value checks (threshold validation)
 - **Email alerts** - Severity-based alerting with configurable distribution lists
-- **Results storage** - Track history in SQLite, SQL Server, or both
+- **Results storage** - Track history in SQLite, SQL Server, or both with optional retention policy
+- **Prometheus metrics** - Expose check results as Prometheus metrics for dashboards and alerting
 - **Interactive wizard** - Add new checks without editing config files manually
 - **Hot reload** - Automatically picks up check changes without restarting
 - **Graceful shutdown** - Handles SIGINT/SIGTERM cleanly
@@ -48,6 +49,40 @@ kill -HUP $(pidof dqcheck)
 
 Invalid check files are rejected - the previous schedule keeps running and an error is logged.
 
+## Retention Policy
+
+Configure `retention_policy` under `[results]` to automatically purge old check results. Supports days (`d`) and hours (`h`):
+
+```toml
+[results]
+retention_policy = "30d"   # keep results for 30 days
+retention_policy = "168h"  # keep results for 7 days (168 hours)
+```
+
+When configured, cleanup runs once on startup and then every hour. Omit the setting to keep results indefinitely. Retention applies to all configured stores (SQLite, SQL Server, or both).
+
+## Prometheus Metrics
+
+Expose check results as Prometheus metrics by enabling the `[prometheus]` section:
+
+```toml
+[prometheus]
+enabled = true
+port = 9090
+```
+
+When enabled, dqcheck starts an HTTP server serving `/metrics` for Prometheus to scrape. This works alongside any results storage mode — you can have SQLite + Prometheus, SQL Server + Prometheus, or all three.
+
+**Exposed metrics:**
+
+| Metric | Type | Labels | Description |
+|--------|------|--------|-------------|
+| `dqcheck_checks_total` | Counter | `check`, `status`, `severity` | Total check executions |
+| `dqcheck_check_status` | Gauge | `check`, `severity` | Latest status (1=pass, 0=fail, -1=error) |
+| `dqcheck_check_duration_seconds` | Histogram | `check` | Execution duration |
+| `dqcheck_check_row_count` | Gauge | `check` | Error rows from latest run |
+| `dqcheck_check_value` | Gauge | `check` | Actual value from latest value check |
+
 ## Configuration
 
 ### config.toml
@@ -66,6 +101,7 @@ mode = "both"                       # "local", "sqlserver", or "both"
 local_path = "dqcheck_results.db"
 connection = "primary"
 schema = "dq"
+retention_policy = "30d"            # purge results older than 30 days; omit for unlimited
 
 [alerting]
 mode = "email"                      # "log", "email", or "both"
@@ -78,6 +114,10 @@ port = 25
 from = "dqcheck@example.com"
 user = "username"                   # optional
 # Password via env var: DQCHECK_SMTP_PASS
+
+[prometheus]
+enabled = true
+port = 9090
 ```
 
 ### distributions.toml
@@ -203,6 +243,7 @@ dqcheck/
       result.go              # Result data structures and store interface
       local.go               # SQLite storage backend
       sqlserver.go           # SQL Server storage backend
+      prometheus.go          # Prometheus metrics store
       multi.go               # Multi-store adapter
 ```
 
