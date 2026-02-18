@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"database/sql"
 	"flag"
 	"fmt"
@@ -8,6 +9,7 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	_ "github.com/microsoft/go-mssqldb"
@@ -17,6 +19,7 @@ import (
 	"github.com/dru/dqcheck/internal/config"
 	"github.com/dru/dqcheck/internal/runner"
 	"github.com/dru/dqcheck/internal/store"
+	"github.com/dru/dqcheck/internal/watcher"
 	"github.com/dru/dqcheck/internal/wizard"
 )
 
@@ -28,8 +31,10 @@ Usage:
   dqcheck run-once [flags] Run all checks once and exit
 
 Flags:
-  -config string   path to config file (default "config.toml")
-  -tests string    path to test definitions directory (default "tests")
+  -config string        path to config file (default "config.toml")
+  -tests string         path to test definitions directory (default "tests")
+  -watch-poll           use polling instead of fsnotify for file watching
+  -poll-interval dur    polling interval for file watching (default 30s, only with -watch-poll)
 `
 
 func main() {
@@ -87,6 +92,8 @@ func cmdAdd() {
 func cmdRun(once bool) {
 	configPath := flag.String("config", "config.toml", "path to config file")
 	testsDir := flag.String("tests", "tests", "path to test definitions directory")
+	watchPoll := flag.Bool("watch-poll", false, "use polling instead of fsnotify for file watching")
+	pollInterval := flag.Duration("poll-interval", 30*time.Second, "polling interval for file watching (only with -watch-poll)")
 	flag.Parse()
 
 	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{
@@ -144,9 +151,63 @@ func cmdRun(once bool) {
 		return
 	}
 
-	c := cron.New()
+	// Start the cron scheduler
+	c := startCron(cfg.Checks, r)
 
-	for _, check := range cfg.Checks {
+	// Start file watcher
+	var watchOpts []watcher.Option
+	if *watchPoll {
+		watchOpts = append(watchOpts, watcher.WithMode("poll"))
+	}
+	watchOpts = append(watchOpts, watcher.WithPollInterval(*pollInterval))
+
+	w := watcher.New(*testsDir, watchOpts...)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	if err := w.Start(ctx); err != nil {
+		slog.Error("failed to start file watcher", "error", err)
+		os.Exit(1)
+	}
+	defer w.Close()
+
+	slog.Info("file watcher started", "dir", *testsDir, "mode", watchMode(*watchPoll))
+
+	// Signal channels
+	sig := make(chan os.Signal, 1)
+	signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
+
+	for {
+		select {
+		case <-w.Changes():
+			c = reload(c, r, cfg, *testsDir)
+		case s := <-sig:
+			if s == syscall.SIGHUP {
+				slog.Info("received SIGHUP, reloading checks")
+				c = reload(c, r, cfg, *testsDir)
+				continue
+			}
+			slog.Info("shutting down...")
+			cancel()
+			drainCtx := c.Stop()
+			<-drainCtx.Done()
+			slog.Info("all running checks completed, goodbye")
+			return
+		}
+	}
+}
+
+func watchMode(poll bool) string {
+	if poll {
+		return "poll"
+	}
+	return "fsnotify"
+}
+
+func startCron(checks []config.Check, r *runner.Runner) *cron.Cron {
+	c := cron.New()
+	for _, check := range checks {
 		check := check
 		entryID, err := c.AddFunc(check.Schedule, func() {
 			r.Run(check)
@@ -157,7 +218,7 @@ func cmdRun(once bool) {
 				"schedule", check.Schedule,
 				"error", err,
 			)
-			os.Exit(1)
+			continue
 		}
 		slog.Info("scheduled check",
 			"check", check.Name,
@@ -165,20 +226,52 @@ func cmdRun(once bool) {
 			"entry_id", entryID,
 		)
 	}
-
 	c.Start()
-	slog.Info("scheduler started, waiting for checks to fire...")
-
 	printNextRuns(c)
+	return c
+}
 
-	sig := make(chan os.Signal, 1)
-	signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)
-	<-sig
+func reload(c *cron.Cron, r *runner.Runner, cfg *config.Config, testsDir string) *cron.Cron {
+	newChecks, err := config.LoadChecks(testsDir, cfg.DefaultConnection)
+	if err != nil {
+		slog.Error("reload failed, keeping current schedule", "error", err)
+		return c
+	}
 
-	slog.Info("shutting down...")
-	ctx := c.Stop()
-	<-ctx.Done()
-	slog.Info("all running checks completed, goodbye")
+	added, removed, modified := config.DiffChecks(cfg.Checks, newChecks)
+	if len(added) == 0 && len(removed) == 0 && len(modified) == 0 {
+		slog.Info("reload: no changes detected")
+		return c
+	}
+
+	slog.Info("reloading checks",
+		"added", len(added),
+		"removed", len(removed),
+		"modified", len(modified),
+	)
+	for _, name := range added {
+		slog.Info("  + added", "check", name)
+	}
+	for _, name := range removed {
+		slog.Info("  - removed", "check", name)
+	}
+	for _, name := range modified {
+		slog.Info("  ~ modified", "check", name)
+	}
+
+	// Drain the old cron
+	drainCtx := c.Stop()
+	<-drainCtx.Done()
+
+	// Safe to mutate: the old cron is fully drained, so no goroutines
+	// are reading cfg.Checks. The runner only accesses cfg.Connections.
+	cfg.Checks = newChecks
+
+	if len(newChecks) == 0 {
+		slog.Warn("reload: no checks defined, scheduler idle")
+	}
+
+	return startCron(newChecks, r)
 }
 
 func printNextRuns(c *cron.Cron) {
