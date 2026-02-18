@@ -137,6 +137,15 @@ func cmdRun(once bool) {
 		slog.Error("failed to open results store", "error", err)
 		os.Exit(1)
 	}
+
+	if cfg.Prometheus.Enabled {
+		ps, err := store.NewPrometheus(cfg.Prometheus.Port)
+		if err != nil {
+			slog.Error("failed to start prometheus metrics server", "error", err)
+			os.Exit(1)
+		}
+		st = store.NewMultiStore(st, ps)
+	}
 	defer st.Close()
 
 	alerter := alert.New(cfg)
@@ -149,6 +158,18 @@ func cmdRun(once bool) {
 			r.Run(check)
 		}
 		return
+	}
+
+	// Retention cleanup
+	var cleanupTicker *time.Ticker
+	var cleanupChan <-chan time.Time
+	retention, _ := config.ParseRetention(cfg.Results.RetentionPolicy)
+	if retention > 0 {
+		go runCleanup(st, retention)
+		cleanupTicker = time.NewTicker(1 * time.Hour)
+		cleanupChan = cleanupTicker.C
+		defer cleanupTicker.Stop()
+		slog.Info("retention policy active", "policy", cfg.Results.RetentionPolicy, "duration", retention)
 	}
 
 	// Start the cron scheduler
@@ -180,6 +201,8 @@ func cmdRun(once bool) {
 
 	for {
 		select {
+		case <-cleanupChan:
+			go runCleanup(st, retention)
 		case <-w.Changes():
 			c = reload(c, r, cfg, *testsDir)
 		case s := <-sig:
@@ -272,6 +295,18 @@ func reload(c *cron.Cron, r *runner.Runner, cfg *config.Config, testsDir string)
 	}
 
 	return startCron(newChecks, r)
+}
+
+func runCleanup(st store.Store, retention time.Duration) {
+	cutoff := time.Now().Add(-retention)
+	n, err := st.DeleteBefore(cutoff)
+	if err != nil {
+		slog.Error("retention cleanup failed", "error", err)
+		return
+	}
+	if n > 0 {
+		slog.Info("retention cleanup", "deleted", n, "older_than", cutoff.Format(time.RFC3339))
+	}
 }
 
 func printNextRuns(c *cron.Cron) {
