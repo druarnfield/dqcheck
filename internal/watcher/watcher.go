@@ -1,0 +1,155 @@
+package watcher
+
+import (
+	"context"
+	"log/slog"
+	"os"
+	"strings"
+	"sync"
+	"time"
+)
+
+// Option configures the Watcher.
+type Option func(*Watcher)
+
+// WithMode sets the watch mode: "fsnotify" (default) or "poll".
+func WithMode(mode string) Option {
+	return func(w *Watcher) { w.mode = mode }
+}
+
+// WithPollInterval sets the polling interval (only used in poll mode).
+func WithPollInterval(d time.Duration) Option {
+	return func(w *Watcher) { w.pollInterval = d }
+}
+
+// WithDebounce sets the debounce window for coalescing rapid changes.
+func WithDebounce(d time.Duration) Option {
+	return func(w *Watcher) { w.debounce = d }
+}
+
+// Watcher monitors a directory for changes to .toml files.
+type Watcher struct {
+	dir          string
+	mode         string
+	pollInterval time.Duration
+	debounce     time.Duration
+	changes      chan struct{}
+	done         chan struct{}
+	closeOnce    sync.Once
+}
+
+// New creates a Watcher for the given directory.
+func New(dir string, opts ...Option) *Watcher {
+	w := &Watcher{
+		dir:          dir,
+		mode:         "fsnotify",
+		pollInterval: 30 * time.Second,
+		debounce:     500 * time.Millisecond,
+		changes:      make(chan struct{}, 1),
+		done:         make(chan struct{}),
+	}
+	for _, opt := range opts {
+		opt(w)
+	}
+	return w
+}
+
+// Changes returns a read-only channel that signals when a reload is needed.
+func (w *Watcher) Changes() <-chan struct{} {
+	return w.changes
+}
+
+// Start begins watching the directory.
+func (w *Watcher) Start(ctx context.Context) error {
+	// Take initial snapshot synchronously so the baseline is captured
+	// before Start returns. This avoids a race where files created
+	// between Start returning and the goroutine's first snapshot
+	// would be missed.
+	initial := snapshotDir(w.dir)
+
+	switch w.mode {
+	case "poll":
+		go w.pollLoop(ctx, initial)
+		return nil
+	default:
+		return w.startFsnotify(ctx, initial)
+	}
+}
+
+// Close stops the watcher and closes the changes channel.
+func (w *Watcher) Close() {
+	w.closeOnce.Do(func() {
+		close(w.done)
+		close(w.changes)
+	})
+}
+
+// notify sends a non-blocking signal on the changes channel.
+func (w *Watcher) notify() {
+	select {
+	case w.changes <- struct{}{}:
+	default:
+		// already a pending signal
+	}
+}
+
+// snapshotDir returns a map of toml filename -> mod time.
+func snapshotDir(dir string) map[string]time.Time {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil
+	}
+	snap := make(map[string]time.Time, len(entries))
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".toml") {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil {
+			continue
+		}
+		snap[e.Name()] = info.ModTime()
+	}
+	return snap
+}
+
+// snapshotsEqual compares two directory snapshots.
+func snapshotsEqual(a, b map[string]time.Time) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for k, v := range a {
+		if bv, ok := b[k]; !ok || !bv.Equal(v) {
+			return false
+		}
+	}
+	return true
+}
+
+func (w *Watcher) pollLoop(ctx context.Context, prev map[string]time.Time) {
+	ticker := time.NewTicker(w.pollInterval)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-w.done:
+			return
+		case <-ticker.C:
+			curr := snapshotDir(w.dir)
+			if !snapshotsEqual(prev, curr) {
+				slog.Info("poll watcher detected changes", "dir", w.dir)
+				w.notify()
+				prev = curr
+			}
+		}
+	}
+}
+
+// startFsnotify is a placeholder — implemented in Task 4.
+func (w *Watcher) startFsnotify(ctx context.Context, initial map[string]time.Time) error {
+	slog.Warn("fsnotify not yet implemented, falling back to poll")
+	go w.pollLoop(ctx, initial)
+	return nil
+}
