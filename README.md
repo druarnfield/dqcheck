@@ -30,31 +30,42 @@ go build -o dqcheck .
 ./dqcheck -config config.toml -tests tests
 ```
 
-## Secrets Management
+## Encrypted Secrets
 
-dqcheck includes an encrypted secrets store (AES-256-GCM with Argon2 key derivation) for managing sensitive values like database passwords.
+dqcheck stores database credentials and SMTP password in an AES-256-GCM encrypted file instead of environment variables. Only one env var is needed: `DQCHECK_MASTER_KEY`.
+
+### Managing Secrets
 
 ```bash
-# Set the master key (required for all secrets operations)
 export DQCHECK_MASTER_KEY="your-master-key"
 
-# Store a secret (interactive prompt)
-./dqcheck secrets set db_password
+# Set secrets (reads value from stdin to avoid shell history leaks)
+dqcheck secrets set connections.primary.user
+dqcheck secrets set connections.primary.pass
+dqcheck secrets set smtp.pass
 
-# Store a secret via pipe
-echo "s3cret" | ./dqcheck secrets set db_password
+# List stored keys
+dqcheck secrets list
 
-# Retrieve a secret
-./dqcheck secrets get db_password
-
-# List all secret keys
-./dqcheck secrets list
-
-# Use a custom secrets file path
-./dqcheck secrets -secrets /path/to/secrets.enc set db_password
+# Get a secret value
+dqcheck secrets get connections.primary.user
 ```
 
-The secrets file (`secrets.enc` by default) is encrypted at rest. If the file does not exist, it is created on the first `set` operation.
+For scripting:
+
+```bash
+echo "sa" | dqcheck secrets set connections.primary.user
+```
+
+### Key Naming
+
+| Key | Purpose |
+|-----|---------|
+| `connections.{name}.user` | Database username for named connection |
+| `connections.{name}.pass` | Database password for named connection |
+| `smtp.pass` | SMTP password for email alerts |
+
+Connections without secrets in the file fall back to Windows authentication.
 
 ## Hot Reload
 
@@ -120,8 +131,8 @@ default_connection = "primary"
 [connections.primary]
 server = "myserver.database.windows.net"
 database = "mydb"
-# Credentials via env vars: DQCHECK_PRIMARY_USER, DQCHECK_PRIMARY_PASS
-# Omit env vars to use Windows authentication
+# Credentials stored in secrets.enc (managed via: dqcheck secrets set)
+# Falls back to Windows authentication if no secrets configured
 
 [results]
 mode = "both"                       # "local", "sqlserver", or "both"
@@ -140,7 +151,7 @@ host = "smtp.example.com"
 port = 25
 from = "dqcheck@example.com"
 user = "username"                   # optional
-# Password via env var: DQCHECK_SMTP_PASS
+# Password stored in secrets.enc (key: smtp.pass)
 
 [prometheus]
 enabled = true
@@ -234,10 +245,7 @@ WHERE transaction_date >= DATEADD(MONTH, -1, GETDATE())
 
 | Variable | Purpose |
 |----------|---------|
-| `DQCHECK_{CONN}_USER` | Database username for connection (uppercase connection name) |
-| `DQCHECK_{CONN}_PASS` | Database password for connection (uppercase connection name) |
-| `DQCHECK_SMTP_PASS` | SMTP password for authenticated email relay |
-| `DQCHECK_MASTER_KEY` | Master key for encrypting/decrypting the secrets store |
+| `DQCHECK_MASTER_KEY` | Master key for decrypting the secrets file (required) |
 
 ## Docker
 
@@ -245,12 +253,17 @@ WHERE transaction_date >= DATEADD(MONTH, -1, GETDATE())
 # Build
 docker build -t dqcheck .
 
-# Run
+# Create secrets on host
+export DQCHECK_MASTER_KEY=my-master-key
+dqcheck secrets set connections.primary.user
+dqcheck secrets set connections.primary.pass
+
+# Run with mounted secrets file
 docker run \
   -v ./config.toml:/workspace/config.toml \
+  -v ./secrets.enc:/workspace/secrets.enc \
   -v ./tests:/workspace/tests \
-  -e DQCHECK_PRIMARY_USER=sa \
-  -e DQCHECK_PRIMARY_PASS=secret \
+  -e DQCHECK_MASTER_KEY=my-master-key \
   dqcheck
 ```
 
