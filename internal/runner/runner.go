@@ -19,15 +19,17 @@ type Runner struct {
 	cfg     *config.Config
 	store   store.Store
 	alerter *alert.Alerter
+	secrets map[string]string
 	pools   map[string]*sql.DB
 	mu      sync.RWMutex
 }
 
-func New(cfg *config.Config, st store.Store, alerter *alert.Alerter) *Runner {
+func New(cfg *config.Config, st store.Store, alerter *alert.Alerter, sec map[string]string) *Runner {
 	return &Runner{
 		cfg:     cfg,
 		store:   st,
 		alerter: alerter,
+		secrets: sec,
 		pools:   make(map[string]*sql.DB),
 	}
 }
@@ -49,7 +51,7 @@ func (r *Runner) getPool(name string) (*sql.DB, error) {
 		return db, nil
 	}
 
-	connStr, err := r.cfg.ConnString(name)
+	connStr, err := r.cfg.ConnString(name, r.secrets)
 	if err != nil {
 		return nil, err
 	}
