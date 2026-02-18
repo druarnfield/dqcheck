@@ -111,6 +111,68 @@ func TestLoadChecks_EmptyDir(t *testing.T) {
 	}
 }
 
+func TestPrometheusConfigDefaults(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.toml")
+	os.WriteFile(cfgPath, []byte(`
+default_connection = "primary"
+[connections.primary]
+server = "localhost"
+database = "testdb"
+[prometheus]
+enabled = true
+`), 0644)
+
+	cfg, err := LoadConfigOnly(cfgPath)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !cfg.Prometheus.Enabled {
+		t.Error("expected prometheus.enabled = true")
+	}
+	if cfg.Prometheus.Port != 9090 {
+		t.Errorf("expected default port 9090, got %d", cfg.Prometheus.Port)
+	}
+}
+
+func TestPrometheusConfigInvalidPort(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.toml")
+	os.WriteFile(cfgPath, []byte(`
+default_connection = "primary"
+[connections.primary]
+server = "localhost"
+database = "testdb"
+[prometheus]
+enabled = true
+port = 99999
+`), 0644)
+
+	_, err := LoadConfigOnly(cfgPath)
+	if err == nil {
+		t.Fatal("expected error for invalid port")
+	}
+}
+
+func TestPrometheusDisabledByDefault(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.toml")
+	os.WriteFile(cfgPath, []byte(`
+default_connection = "primary"
+[connections.primary]
+server = "localhost"
+database = "testdb"
+`), 0644)
+
+	cfg, err := LoadConfigOnly(cfgPath)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if cfg.Prometheus.Enabled {
+		t.Error("expected prometheus.enabled = false by default")
+	}
+}
+
 func TestLoadChecks_IgnoresNonToml(t *testing.T) {
 	dir := t.TempDir()
 

@@ -2,9 +2,12 @@ package config
 
 import (
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/BurntSushi/toml"
 )
@@ -14,6 +17,7 @@ type Config struct {
 	Connections       map[string]Connection   `toml:"connections"`
 	Results           ResultsConfig           `toml:"results"`
 	Alerting          AlertingConfig          `toml:"alerting"`
+	Prometheus        PrometheusConfig        `toml:"prometheus"`
 	Distributions     map[string]Distribution // populated from distributions.toml
 	Checks            []Check                 // populated from test files
 }
@@ -25,10 +29,11 @@ type Connection struct {
 }
 
 type ResultsConfig struct {
-	Mode       string `toml:"mode"` // "local", "sqlserver", or "both"
-	LocalPath  string `toml:"local_path"`
-	Connection string `toml:"connection"` // which connection to write results to
-	Schema     string `toml:"schema"`     // SQL Server schema, default "dq"
+	Mode            string `toml:"mode"` // "local", "sqlserver", or "both"
+	LocalPath       string `toml:"local_path"`
+	Connection      string `toml:"connection"`       // which connection to write results to
+	Schema          string `toml:"schema"`            // SQL Server schema, default "dq"
+	RetentionPolicy string `toml:"retention_policy"` // e.g. "30d", "24h"; empty = unlimited
 }
 
 type AlertingConfig struct {
@@ -44,6 +49,11 @@ type SMTPConfig struct {
 	From string `toml:"from"`
 	User string `toml:"user"` // optional — omit for unauthenticated relay
 	// Password resolved from DQCHECK_SMTP_PASS env var
+}
+
+type PrometheusConfig struct {
+	Enabled bool `toml:"enabled"`
+	Port    int  `toml:"port"`
 }
 
 // Distribution is a named escalation hierarchy.
@@ -139,6 +149,20 @@ func LoadConfigOnly(configPath string) (*Config, error) {
 	if cfg.Results.Mode != "local" {
 		if _, ok := cfg.Connections[cfg.Results.Connection]; !ok {
 			return nil, fmt.Errorf("results.connection %q not found in connections", cfg.Results.Connection)
+		}
+	}
+
+	if _, err := ParseRetention(cfg.Results.RetentionPolicy); err != nil {
+		return nil, fmt.Errorf("invalid retention_policy: %w", err)
+	}
+
+	// Prometheus defaults and validation
+	if cfg.Prometheus.Enabled {
+		if cfg.Prometheus.Port == 0 {
+			cfg.Prometheus.Port = 9090
+		}
+		if cfg.Prometheus.Port < 1 || cfg.Prometheus.Port > 65535 {
+			return nil, fmt.Errorf("prometheus.port must be between 1 and 65535, got %d", cfg.Prometheus.Port)
 		}
 	}
 
@@ -293,6 +317,35 @@ func validateCheck(c *Check) error {
 	return nil
 }
 
+// ParseRetention parses a retention policy string like "30d" or "24h" into a
+// time.Duration. Returns 0 for an empty string (unlimited retention).
+func ParseRetention(s string) (time.Duration, error) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return 0, nil
+	}
+	if len(s) < 2 {
+		return 0, fmt.Errorf("invalid retention %q", s)
+	}
+	unit := s[len(s)-1]
+	numStr := s[:len(s)-1]
+	n, err := strconv.Atoi(numStr)
+	if err != nil {
+		return 0, fmt.Errorf("invalid retention %q: %w", s, err)
+	}
+	if n <= 0 {
+		return 0, fmt.Errorf("retention must be positive, got %q", s)
+	}
+	switch unit {
+	case 'd':
+		return time.Duration(n) * 24 * time.Hour, nil
+	case 'h':
+		return time.Duration(n) * time.Hour, nil
+	default:
+		return 0, fmt.Errorf("unsupported retention unit %q in %q (use d or h)", string(unit), s)
+	}
+}
+
 // ConnString builds a go-mssqldb connection string for the named connection.
 // Uses Windows auth unless DQCHECK_{NAME}_USER and DQCHECK_{NAME}_PASS env vars are set.
 func (cfg *Config) ConnString(name string) (string, error) {
@@ -306,8 +359,13 @@ func (cfg *Config) ConnString(name string) (string, error) {
 	pass := os.Getenv(envPrefix + "_PASS")
 
 	if user != "" {
-		return fmt.Sprintf("sqlserver://%s:%s@%s?database=%s&encrypt=disable",
-			user, pass, conn.Server, conn.Database), nil
+		u := &url.URL{
+			Scheme:   "sqlserver",
+			User:     url.UserPassword(user, pass),
+			Host:     conn.Server,
+			RawQuery: url.Values{"database": {conn.Database}, "encrypt": {"disable"}}.Encode(),
+		}
+		return u.String(), nil
 	}
 
 	// Windows authentication
