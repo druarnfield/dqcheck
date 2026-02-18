@@ -65,7 +65,10 @@ func (w *Watcher) Start(ctx context.Context) error {
 	// before Start returns. This avoids a race where files created
 	// between Start returning and the goroutine's first snapshot
 	// would be missed.
-	initial := snapshotDir(w.dir)
+	initial, err := snapshotDir(w.dir)
+	if err != nil {
+		return err
+	}
 
 	switch w.mode {
 	case "poll":
@@ -87,6 +90,11 @@ func (w *Watcher) Close() {
 // notify sends a non-blocking signal on the changes channel.
 func (w *Watcher) notify() {
 	select {
+	case <-w.done:
+		return
+	default:
+	}
+	select {
 	case w.changes <- struct{}{}:
 	default:
 		// already a pending signal
@@ -94,10 +102,10 @@ func (w *Watcher) notify() {
 }
 
 // snapshotDir returns a map of toml filename -> mod time.
-func snapshotDir(dir string) map[string]time.Time {
+func snapshotDir(dir string) (map[string]time.Time, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	snap := make(map[string]time.Time, len(entries))
 	for _, e := range entries {
@@ -110,7 +118,7 @@ func snapshotDir(dir string) map[string]time.Time {
 		}
 		snap[e.Name()] = info.ModTime()
 	}
-	return snap
+	return snap, nil
 }
 
 // snapshotsEqual compares two directory snapshots.
@@ -137,7 +145,11 @@ func (w *Watcher) pollLoop(ctx context.Context, prev map[string]time.Time) {
 		case <-w.done:
 			return
 		case <-ticker.C:
-			curr := snapshotDir(w.dir)
+			curr, err := snapshotDir(w.dir)
+			if err != nil {
+				slog.Warn("failed to read directory, skipping tick", "dir", w.dir, "error", err)
+				continue
+			}
 			if !snapshotsEqual(prev, curr) {
 				slog.Info("poll watcher detected changes", "dir", w.dir)
 				w.notify()
