@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"flag"
 	"fmt"
+	"bufio"
 	"io"
 	"log/slog"
 	"os"
@@ -131,16 +132,26 @@ func cmdSecrets() {
 		}
 		key := args[1]
 
-		// Read value from stdin
+		// Read value from stdin: single line if interactive, full read if piped
+		var val string
 		if term.IsTerminal(int(os.Stdin.Fd())) {
 			fmt.Fprint(os.Stderr, "Enter value: ")
+			scanner := bufio.NewScanner(os.Stdin)
+			if scanner.Scan() {
+				val = scanner.Text()
+			}
+			if err := scanner.Err(); err != nil {
+				fmt.Fprintf(os.Stderr, "Error reading value: %v\n", err)
+				os.Exit(1)
+			}
+		} else {
+			value, err := io.ReadAll(os.Stdin)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "Error reading value: %v\n", err)
+				os.Exit(1)
+			}
+			val = strings.TrimRight(string(value), "\n\r")
 		}
-		value, err := io.ReadAll(os.Stdin)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "Error reading value: %v\n", err)
-			os.Exit(1)
-		}
-		val := strings.TrimRight(string(value), "\n\r")
 
 		// Load existing secrets (or start empty)
 		sec, err := secrets.Load(*secretsPath, masterKey)
