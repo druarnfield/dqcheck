@@ -159,7 +159,7 @@ func LoadConfigOnly(configPath string) (*Config, error) {
 	// Prometheus defaults and validation
 	if cfg.Prometheus.Enabled {
 		if cfg.Prometheus.Port == 0 {
-			cfg.Prometheus.Port = 9090
+			cfg.Prometheus.Port = 9091
 		}
 		if cfg.Prometheus.Port < 1 || cfg.Prometheus.Port > 65535 {
 			return nil, fmt.Errorf("prometheus.port must be between 1 and 65535, got %d", cfg.Prometheus.Port)

@@ -15,11 +15,11 @@ New `[prometheus]` section in `config.toml`:
 ```toml
 [prometheus]
 enabled = true
-port = 9090
+port = 9091
 ```
 
 - `enabled` — defaults to `false`
-- `port` — defaults to `9090` when enabled; must be 1-65535
+- `port` — defaults to `9091` when enabled; must be 1-65535
 
 Adds `PrometheusConfig` struct to `config.go` with validation in `LoadConfigOnly`.
 

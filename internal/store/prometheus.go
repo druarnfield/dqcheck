@@ -16,6 +16,7 @@ type prometheusStore struct {
 	registry *prometheus.Registry
 	server   *http.Server
 	listener net.Listener
+	port     int
 
 	checksTotal *prometheus.CounterVec
 	checkStatus *prometheus.GaugeVec
@@ -66,7 +67,11 @@ func NewPrometheus(port int) (*prometheusStore, error) {
 	mux.Handle("/metrics", promhttp.HandlerFor(reg, promhttp.HandlerOpts{}))
 
 	srv := &http.Server{Handler: mux}
-	go srv.Serve(listener)
+	go func() {
+		if err := srv.Serve(listener); err != nil && err != http.ErrServerClosed {
+			slog.Error("prometheus metrics server error", "error", err)
+		}
+	}()
 
 	addr := listener.Addr().(*net.TCPAddr)
 	slog.Info("prometheus metrics server started", "port", addr.Port)
@@ -75,6 +80,7 @@ func NewPrometheus(port int) (*prometheusStore, error) {
 		registry:    reg,
 		server:      srv,
 		listener:    listener,
+		port:        addr.Port,
 		checksTotal: checksTotal,
 		checkStatus: checkStatus,
 		checkDur:    checkDur,
@@ -85,7 +91,7 @@ func NewPrometheus(port int) (*prometheusStore, error) {
 
 // Port returns the actual port the server is listening on.
 func (s *prometheusStore) Port() int {
-	return s.listener.Addr().(*net.TCPAddr).Port
+	return s.port
 }
 
 func (s *prometheusStore) Save(r *Result) error {

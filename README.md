@@ -56,7 +56,7 @@ Configure `retention_policy` under `[results]` to automatically purge old check 
 ```toml
 [results]
 retention_policy = "30d"   # keep results for 30 days
-retention_policy = "168h"  # keep results for 7 days (168 hours)
+# or: retention_policy = "168h"  # keep results for 7 days (168 hours)
 ```
 
 When configured, cleanup runs once on startup and then every hour. Omit the setting to keep results indefinitely. Retention applies to all configured stores (SQLite, SQL Server, or both).
@@ -68,7 +68,7 @@ Expose check results as Prometheus metrics by enabling the `[prometheus]` sectio
 ```toml
 [prometheus]
 enabled = true
-port = 9090
+port = 9091
 ```
 
 When enabled, dqcheck starts an HTTP server serving `/metrics` for Prometheus to scrape. This works alongside any results storage mode — you can have SQLite + Prometheus, SQL Server + Prometheus, or all three.
@@ -117,7 +117,7 @@ user = "username"                   # optional
 
 [prometheus]
 enabled = true
-port = 9090
+port = 9091
 ```
 
 ### distributions.toml

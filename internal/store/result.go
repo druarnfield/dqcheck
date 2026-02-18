@@ -18,8 +18,9 @@ type Result struct {
 	Message    string   // error message if status is "error"
 }
 
-// Store persists check results.
+// Store persists check results. Implementations must be safe for concurrent use.
 type Store interface {
 	Save(r *Result) error
+	DeleteBefore(t time.Time) (int64, error)
 	Close() error
 }

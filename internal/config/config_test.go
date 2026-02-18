@@ -130,8 +130,8 @@ enabled = true
 	if !cfg.Prometheus.Enabled {
 		t.Error("expected prometheus.enabled = true")
 	}
-	if cfg.Prometheus.Port != 9090 {
-		t.Errorf("expected default port 9090, got %d", cfg.Prometheus.Port)
+	if cfg.Prometheus.Port != 9091 {
+		t.Errorf("expected default port 9091, got %d", cfg.Prometheus.Port)
 	}
 }
 
