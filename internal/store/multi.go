@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"fmt"
 	"log/slog"
+	"time"
 )
 
 // multiStore writes to multiple stores. Errors are logged but don't block other stores.
@@ -24,6 +25,23 @@ func (m *multiStore) Save(r *Result) error {
 	return firstErr
 }
 
+func (m *multiStore) DeleteBefore(t time.Time) (int64, error) {
+	var total int64
+	var firstErr error
+	for _, s := range m.stores {
+		n, err := s.DeleteBefore(t)
+		if err != nil {
+			slog.Error("store delete failed", "error", err)
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		total += n
+	}
+	return total, firstErr
+}
+
 func (m *multiStore) Close() error {
 	var firstErr error
 	for _, s := range m.stores {
@@ -34,6 +52,12 @@ func (m *multiStore) Close() error {
 		}
 	}
 	return firstErr
+}
+
+// NewMultiStore combines multiple stores into one. Save/DeleteBefore/Close
+// are called on each store; errors are logged but don't block other stores.
+func NewMultiStore(stores ...Store) Store {
+	return &multiStore{stores: stores}
 }
 
 // New creates a Store based on the configured mode.
