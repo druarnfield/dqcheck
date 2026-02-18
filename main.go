@@ -200,6 +200,7 @@ func cmdSecrets() {
 func cmdRun(once bool) {
 	configPath := flag.String("config", "config.toml", "path to config file")
 	testsDir := flag.String("tests", "tests", "path to test definitions directory")
+	secretsPath := flag.String("secrets", "secrets.enc", "path to encrypted secrets file")
 	watchPoll := flag.Bool("watch-poll", false, "use polling instead of fsnotify for file watching")
 	pollInterval := flag.Duration("poll-interval", 30*time.Second, "polling interval for file watching (only with -watch-poll)")
 	flag.Parse()
@@ -214,6 +215,18 @@ func cmdRun(once bool) {
 		os.Exit(1)
 	}
 
+	masterKey := os.Getenv("DQCHECK_MASTER_KEY")
+	if masterKey == "" {
+		slog.Error("DQCHECK_MASTER_KEY environment variable not set")
+		os.Exit(1)
+	}
+
+	sec, err := secrets.Load(*secretsPath, masterKey)
+	if err != nil {
+		slog.Error("failed to load secrets", "error", err)
+		os.Exit(1)
+	}
+
 	slog.Info("loaded configuration",
 		"connections", len(cfg.Connections),
 		"checks", len(cfg.Checks),
@@ -222,7 +235,7 @@ func cmdRun(once bool) {
 
 	var resultsDB *sql.DB
 	if cfg.Results.Mode != "local" {
-		connStr, err := cfg.ConnString(cfg.Results.Connection)
+		connStr, err := cfg.ConnString(cfg.Results.Connection, sec)
 		if err != nil {
 			slog.Error("failed to build results connection string", "error", err)
 			os.Exit(1)
@@ -256,8 +269,8 @@ func cmdRun(once bool) {
 	}
 	defer st.Close()
 
-	alerter := alert.New(cfg)
-	r := runner.New(cfg, st, alerter)
+	alerter := alert.New(cfg, sec["smtp.pass"])
+	r := runner.New(cfg, st, alerter, sec)
 	defer r.Close()
 
 	if once {
