@@ -2,11 +2,15 @@ package watcher
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/fsnotify/fsnotify"
 )
 
 // Option configures the Watcher.
@@ -159,9 +163,62 @@ func (w *Watcher) pollLoop(ctx context.Context, prev map[string]time.Time) {
 	}
 }
 
-// startFsnotify is a placeholder — implemented in Task 4.
 func (w *Watcher) startFsnotify(ctx context.Context, initial map[string]time.Time) error {
-	slog.Warn("fsnotify not yet implemented, falling back to poll")
-	go w.pollLoop(ctx, initial)
+	fsw, err := fsnotify.NewWatcher()
+	if err != nil {
+		return fmt.Errorf("creating fsnotify watcher: %w", err)
+	}
+
+	if err := fsw.Add(w.dir); err != nil {
+		fsw.Close()
+		return fmt.Errorf("watching directory %s: %w", w.dir, err)
+	}
+
+	go w.fsnotifyLoop(ctx, fsw)
 	return nil
+}
+
+func (w *Watcher) fsnotifyLoop(ctx context.Context, fsw *fsnotify.Watcher) {
+	defer fsw.Close()
+
+	var debounceTimer *time.Timer
+	var timerC <-chan time.Time
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-w.done:
+			return
+		case event, ok := <-fsw.Events:
+			if !ok {
+				return
+			}
+			if !strings.HasSuffix(filepath.Base(event.Name), ".toml") {
+				continue
+			}
+			// Reset debounce timer
+			if debounceTimer == nil {
+				debounceTimer = time.NewTimer(w.debounce)
+				timerC = debounceTimer.C
+			} else {
+				if !debounceTimer.Stop() {
+					select {
+					case <-debounceTimer.C:
+					default:
+					}
+				}
+				debounceTimer.Reset(w.debounce)
+			}
+		case err, ok := <-fsw.Errors:
+			if !ok {
+				return
+			}
+			slog.Error("fsnotify error", "error", err)
+		case <-timerC:
+			slog.Info("fsnotify watcher detected changes", "dir", w.dir)
+			w.notify()
+			timerC = nil
+		}
+	}
 }
